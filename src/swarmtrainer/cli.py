@@ -57,6 +57,9 @@ def list_tasks() -> None:
 def doctor(
     backend: str = typer.Option("local_cpu", help="backend to healthcheck"),
     brain: str = typer.Option("rule_based", help="brain to check"),
+    bedrock_model_id: Optional[str] = typer.Option(
+        None, help="override the Bedrock model id (defaults to Claude Opus)"
+    ),
 ) -> None:
     """Check that the runtime can actually run the swarm."""
     table = Table(title="SwarmTrainer doctor")
@@ -94,8 +97,12 @@ def doctor(
         check(f"backend:{backend}", False, str(exc))
 
     try:
-        br = make_brain(brain)
-        check(f"brain:{brain}", True, f"{br.name} (cost/call ${br.approx_cost_per_call_usd})")
+        br = make_brain(brain, model_id=bedrock_model_id)
+        detail = f"{br.name} (cost/call ${br.approx_cost_per_call_usd})"
+        model = getattr(br, "model_id", None)
+        if model:
+            detail += f", model {model}"
+        check(f"brain:{brain}", True, detail)
     except Exception as exc:
         check(f"brain:{brain}", False, str(exc))
 
@@ -114,6 +121,9 @@ def doctor(
 def run(
     task_id: str = typer.Argument(..., help="task id (see `swarmtrainer list-tasks`)"),
     brain: str = typer.Option("rule_based", help="rule_based | bedrock"),
+    bedrock_model_id: Optional[str] = typer.Option(
+        None, help="override the Bedrock model id (defaults to Claude Opus)"
+    ),
     backend: str = typer.Option("local_cpu", help="local_cpu | ec2_ssm"),
     nproc: int = typer.Option(2, help="world size (processes / fake GPUs)"),
     max_rounds: int = typer.Option(6, help="max recursive rounds"),
@@ -136,7 +146,7 @@ def run(
             backend_kwargs["remote_python"] = remote_python
 
     be = make_backend(backend, **backend_kwargs)
-    br = make_brain(brain)
+    br = make_brain(brain, model_id=bedrock_model_id)
     budget = Budget(max_rounds=max_rounds, max_usd=max_usd)
 
     rows: list[tuple[str, str]] = []

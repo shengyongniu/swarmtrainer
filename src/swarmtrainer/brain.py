@@ -18,6 +18,14 @@ import json
 import os
 from typing import Optional
 
+# Default Bedrock brain model: the best Claude Opus we can confirm is available
+# as an on-demand inference profile in us-west-2. The `us.` prefix selects the
+# cross-region inference profile that Bedrock *requires* for Opus 4.x (a bare
+# `anthropic.claude-opus-...` id fails with "on-demand throughput isn't
+# supported"). The model must still be enabled in the Bedrock console for the
+# account; bump this to a newer Opus inference-profile id if one is enabled.
+DEFAULT_BEDROCK_MODEL_ID = "us.anthropic.claude-opus-4-1-20250805-v1:0"
+
 
 class Brain(abc.ABC):
     name: str = "base"
@@ -34,13 +42,13 @@ class BedrockBrain(Brain):
 
     name = "bedrock"
 
-    # On-demand $/1M tokens (Sonnet 4.5): in $3, out $15. We estimate ~3k in /
-    # 1k out per agent call => ~$0.024; round up for safety.
-    approx_cost_per_call_usd = 0.03
+    # On-demand $/1M tokens (Opus 4.x): in $15, out $75. We estimate ~3k in /
+    # 1k out per agent call => ~$0.12; round up for safety.
+    approx_cost_per_call_usd = 0.15
 
     def __init__(
         self,
-        model_id: str = "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        model_id: str = DEFAULT_BEDROCK_MODEL_ID,
         region: Optional[str] = None,
         temperature: float = 0.2,
         max_tokens: int = 4096,
@@ -156,11 +164,14 @@ class RuleBasedBrain(Brain):
         return {"responsible": responsible, "reason": reason, "scores": scores}
 
 
-def make_brain(kind: str, **kwargs) -> Brain:
+def make_brain(kind: str, model_id: Optional[str] = None, **kwargs) -> Brain:
     kind = (kind or "rule_based").lower()
     if kind in ("rule_based", "baseline", "rule"):
         return RuleBasedBrain()
     if kind in ("bedrock", "claude"):
-        return BedrockBrain(**{k: v for k, v in kwargs.items()
-                               if k in ("model_id", "region", "temperature", "max_tokens")})
+        bedrock_kwargs = {k: v for k, v in kwargs.items()
+                          if k in ("region", "temperature", "max_tokens")}
+        if model_id:
+            bedrock_kwargs["model_id"] = model_id
+        return BedrockBrain(**bedrock_kwargs)
     raise ValueError(f"unknown brain {kind!r}")

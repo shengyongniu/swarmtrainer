@@ -58,3 +58,17 @@ def test_critic_blames_coder_on_logic_failure():
 def test_make_brain_aliases():
     assert make_brain("rule_based").name == "rule_based"
     assert make_brain("baseline").name == "rule_based"
+
+
+def test_make_brain_bedrock_defaults_to_opus():
+    from swarmtrainer.brain import DEFAULT_BEDROCK_MODEL_ID
+
+    assert "opus" in DEFAULT_BEDROCK_MODEL_ID
+    br = make_brain("bedrock")
+    assert br.name == "bedrock"
+    assert br.model_id == DEFAULT_BEDROCK_MODEL_ID
+
+
+def test_make_brain_bedrock_model_id_override():
+    br = make_brain("bedrock", model_id="us.anthropic.claude-test-v1:0")
+    assert br.model_id == "us.anthropic.claude-test-v1:0"

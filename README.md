@@ -81,9 +81,13 @@ floor) and a `BedrockBrain` (Claude via AWS Bedrock; `pip install
   over AWS Systems Manager — no SSH, no containers:
 
 ```bash
-swarmtrainer run slow_ddp --brain bedrock --backend ec2_ssm \
-  --instance-id i-0123456789 --s3-bucket my-bucket --region us-east-1
+swarmtrainer run slow_ddp --brain bedrock --bedrock-model-id us.anthropic.claude-opus-4-1-20250805-v1:0 \
+  --backend ec2_ssm --instance-id i-0123456789 --s3-bucket my-bucket --region us-east-1
 ```
+
+`--bedrock-model-id` is optional; it defaults to the best available Claude Opus
+inference profile. Omit it to use that default, or pass a newer Opus id you've
+enabled in the Bedrock console.
 
 ## Tests
 
