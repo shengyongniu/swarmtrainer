@@ -1,0 +1,27 @@
+id: single_process_loop
+title: "Single-process loop run under DDP"
+summary: >
+  A correct single-process training script (no DistributedSampler, no
+  DistributedDataParallel) is being launched with world_size > 1. Every rank
+  now iterates the FULL dataset and gradients are never synchronized, so the
+  data is duplicated and the final loss diverges from the single-process
+  reference. Make it distributed-correct: shard the data with a
+  DistributedSampler and wrap the model in DistributedDataParallel.
+entrypoint: train.py
+editable_files:
+  - train.py
+nproc: 2
+graders:
+  - runs_clean
+  - shards_data
+  - loss_matches_reference
+reference_loss: 0.0
+loss_tolerance: 0.05
+hints:
+  - "This script was written for a single process and is now run on many ranks."
+  - "Each rank iterates the whole dataset and gradients are not all-reduced."
+  - "It needs both a DistributedSampler and a DistributedDataParallel wrapper."
+tags:
+  - data-parallel
+  - all-reduce
+  - correctness

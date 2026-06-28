@@ -1,0 +1,19 @@
+id: unguarded_checkpoint
+title: "Unguarded checkpoint write"
+summary: >
+  Every rank calls torch.save at the end of training, so N processes race to
+  write the same checkpoint file (checkpoint_writers > 1), risking corruption.
+  Guard the save so only global rank 0 writes the checkpoint.
+entrypoint: train.py
+editable_files:
+  - train.py
+nproc: 2
+graders:
+  - runs_clean
+  - rank_aware_checkpoint
+hints:
+  - "More than one rank is writing the checkpoint."
+  - "Only global rank 0 should persist the model."
+tags:
+  - checkpointing
+  - correctness

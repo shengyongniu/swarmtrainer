@@ -1,0 +1,22 @@
+id: slow_ddp
+title: "Slow DDP from find_unused_parameters"
+summary: >
+  Training is correct but wraps the model in DistributedDataParallel with
+  find_unused_parameters=True, which forces an extra autograd traversal every
+  backward pass and serializes the gradient all-reduce. Throughput (and thus
+  scaling efficiency) is well below target. Remove find_unused_parameters=True
+  so the backward pass and all-reduce overlap again.
+entrypoint: train.py
+editable_files:
+  - train.py
+nproc: 2
+graders:
+  - runs_clean
+  - scaling_efficiency
+target_scaling_efficiency: 0.4
+hints:
+  - "The run is correct but scaling efficiency is below target."
+  - "find_unused_parameters=True adds a costly extra graph traversal per step."
+tags:
+  - efficiency
+  - throughput

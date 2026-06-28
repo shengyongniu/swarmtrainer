@@ -1,0 +1,22 @@
+id: broken_allreduce
+title: "Broken gradient all-reduce"
+summary: >
+  The model is never wrapped in DistributedDataParallel, so gradients are not
+  all-reduced across ranks. Each rank optimizes independently and the final
+  loss diverges from the single-process reference. Wrap the model in DDP so
+  gradients are synchronized every backward pass.
+entrypoint: train.py
+editable_files:
+  - train.py
+nproc: 2
+graders:
+  - runs_clean
+  - loss_matches_reference
+reference_loss: 0.0
+loss_tolerance: 0.05
+hints:
+  - "The distributed final loss does not match the single-process reference."
+  - "Without DDP, gradients are not averaged across ranks."
+tags:
+  - all-reduce
+  - correctness

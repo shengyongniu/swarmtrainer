@@ -1,0 +1,76 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmtrainer"
+version = "0.1.0"
+description = "A recursive multi-agent system that makes PyTorch distributed-training code correct and fast."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "SwarmTrainer contributors" }]
+keywords = [
+    "ai-agents",
+    "multi-agent",
+    "distributed-training",
+    "pytorch",
+    "ddp",
+    "langgraph",
+    "bedrock",
+    "llm-agent",
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "langgraph>=0.2.0",
+    "pydantic>=2.5",
+    "rich>=13.0",
+    "typer>=0.12",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# The agent "brain" via AWS Bedrock. Optional so the CPU loop and a
+# deterministic rule-based baseline agent work with zero cloud setup.
+bedrock = [
+    "boto3>=1.34",
+    "langchain-aws>=0.2.0",
+]
+# Training stack. Optional because graders shell out to a subprocess that
+# imports torch; you only need it where training actually runs.
+train = [
+    "torch>=2.1",
+    "numpy>=1.24",
+]
+plot = [
+    "matplotlib>=3.7",
+]
+dev = [
+    "pytest>=7.4",
+    "pytest-timeout>=2.1",
+]
+
+[project.scripts]
+swarmtrainer = "swarmtrainer.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/your-org/swarmtrainer"
+Repository = "https://github.com/your-org/swarmtrainer"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+swarmtrainer = ["tasks/**/*", "data/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+timeout = 600
+markers = [
+    "slow: end-to-end integration tests that launch real torchrun subprocesses",
+]

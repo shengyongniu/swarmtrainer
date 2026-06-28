@@ -1,0 +1,20 @@
+id: missing_sampler
+title: "Missing DistributedSampler"
+summary: >
+  A multi-process training loop iterates the FULL dataset on every rank because
+  it never wraps the dataset in a DistributedSampler. Each rank therefore does
+  redundant work and the effective epoch is N times too large. Shard the data so
+  every rank sees a disjoint slice.
+entrypoint: train.py
+editable_files:
+  - train.py
+nproc: 2
+graders:
+  - runs_clean
+  - shards_data
+hints:
+  - "Each rank is iterating the entire dataset instead of a shard."
+  - "torch.utils.data.distributed.DistributedSampler partitions data across ranks."
+tags:
+  - data-parallel
+  - correctness
