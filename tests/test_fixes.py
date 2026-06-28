@@ -75,7 +75,10 @@ def test_add_distributed_sampler_guards_on_existing():
 def test_wrap_ddp():
     out = _idempotent(fixes.wrap_ddp, DDP_SRC)
     assert "DistributedDataParallel" in out
-    assert "DDP(model)" in out
+    # The wrap is device-aware: GPU/NCCL needs device_ids=[local_rank], CPU/gloo
+    # passes device_ids=None.
+    assert "DDP(model, device_ids=_ddp_ids)" in out
+    assert "_ddp_ids = [local_rank] if torch.cuda.is_available() else None" in out
 
 
 def test_guard_checkpoint_rank0():

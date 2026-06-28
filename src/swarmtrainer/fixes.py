@@ -33,7 +33,12 @@ def add_distributed_sampler(src: str) -> str:
 
 
 def wrap_ddp(src: str) -> str:
-    """Wrap the model in DistributedDataParallel so grads are all-reduced."""
+    """Wrap the model in DistributedDataParallel so grads are all-reduced.
+
+    The wrap is device-aware: on the NCCL/GPU path DDP needs
+    ``device_ids=[local_rank]`` (the model already lives on ``cuda:local_rank``);
+    on the gloo/CPU path ``device_ids`` must be omitted.
+    """
     if "DistributedDataParallel(" in src or "DDP(" in src:
         return src
     src = _ensure_import(src, "from torch.nn.parallel import DistributedDataParallel as DDP")
@@ -43,7 +48,11 @@ def wrap_ddp(src: str) -> str:
     if not m:
         return src
     indent, rhs = m.group(1), m.group(2)
-    replacement = f"{indent}model = {rhs}\n{indent}model = DDP(model)"
+    wrap = (
+        f"{indent}_ddp_ids = [local_rank] if torch.cuda.is_available() else None\n"
+        f"{indent}model = DDP(model, device_ids=_ddp_ids)"
+    )
+    replacement = f"{indent}model = {rhs}\n{wrap}"
     return src[: m.start()] + replacement + src[m.end():]
 
 

@@ -24,10 +24,16 @@ def setup():
     rank = int(os.environ.get("RANK", 0))
     world_size = int(os.environ.get("WORLD_SIZE", 1))
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
-    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+        backend = "nccl"
+        device = torch.device(f"cuda:{local_rank}")
+    else:
+        backend = "gloo"
+        device = torch.device("cpu")
     if world_size > 1 and not dist.is_initialized():
         dist.init_process_group(backend=backend, rank=rank, world_size=world_size)
-    return rank, world_size, local_rank
+    return rank, world_size, local_rank, device
 
 
 def make_data(n=128, dim=16, seed=0):
@@ -38,8 +44,8 @@ def make_data(n=128, dim=16, seed=0):
     return x, y
 
 
-def count_writers(wrote_flag, world_size):
-    t = torch.tensor([float(wrote_flag)])
+def count_writers(wrote_flag, world_size, device=None):
+    t = torch.tensor([float(wrote_flag)], device=device)
     if world_size > 1:
         dist.all_reduce(t, op=dist.ReduceOp.SUM)
     return int(t.item())
@@ -47,9 +53,10 @@ def count_writers(wrote_flag, world_size):
 
 def main():
     torch.manual_seed(0)
-    rank, world_size, local_rank = setup()
+    rank, world_size, local_rank, device = setup()
 
     x, y = make_data()
+    x, y = x.to(device), y.to(device)
     dim = x.shape[1]
 
     ckpt_path = os.path.join(os.getcwd(), f"checkpoint_rank{rank}.pt")
@@ -58,7 +65,7 @@ def main():
     if os.path.exists(ckpt_path):
         os.remove(ckpt_path)
 
-    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1))
+    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1)).to(device)
     opt = torch.optim.SGD(model.parameters(), lr=0.1)
     loss_fn = nn.MSELoss()
 
@@ -74,7 +81,7 @@ def main():
     torch.save(model.state_dict(), ckpt_path)
 
     wrote = 1 if os.path.exists(ckpt_path) else 0
-    writers = count_writers(wrote, world_size)
+    writers = count_writers(wrote, world_size, device)
 
     if world_size > 1:
         dist.destroy_process_group()

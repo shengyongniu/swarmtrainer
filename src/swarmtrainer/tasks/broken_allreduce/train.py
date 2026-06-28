@@ -25,10 +25,16 @@ def setup():
     rank = int(os.environ.get("RANK", 0))
     world_size = int(os.environ.get("WORLD_SIZE", 1))
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
-    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    if torch.cuda.is_available():
+        torch.cuda.set_device(local_rank)
+        backend = "nccl"
+        device = torch.device(f"cuda:{local_rank}")
+    else:
+        backend = "gloo"
+        device = torch.device("cpu")
     if world_size > 1 and not dist.is_initialized():
         dist.init_process_group(backend=backend, rank=rank, world_size=world_size)
-    return rank, world_size, local_rank
+    return rank, world_size, local_rank, device
 
 
 def make_data(n=128, dim=16, seed=0):
@@ -41,15 +47,15 @@ def make_data(n=128, dim=16, seed=0):
 
 def main():
     torch.manual_seed(0)
-    rank, world_size, local_rank = setup()
+    rank, world_size, local_rank, device = setup()
 
     x, y = make_data()
     dim = x.shape[1]
     # Disjoint shard per rank (full-batch gradient descent within the shard).
-    shard = x[rank::world_size]
-    shard_y = y[rank::world_size]
+    shard = x[rank::world_size].to(device)
+    shard_y = y[rank::world_size].to(device)
 
-    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1))
+    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1)).to(device)
     opt = torch.optim.SGD(model.parameters(), lr=0.1)
     loss_fn = nn.MSELoss()
 
@@ -65,7 +71,7 @@ def main():
     # Report the loss over the FULL dataset so it is comparable to the
     # single-process reference regardless of sharding.
     with torch.no_grad():
-        full_loss = float(loss_fn(model(x), y))
+        full_loss = float(loss_fn(model(x.to(device)), y.to(device)))
 
     if world_size > 1:
         dist.destroy_process_group()

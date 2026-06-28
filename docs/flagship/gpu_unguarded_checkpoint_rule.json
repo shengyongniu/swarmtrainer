@@ -1,0 +1,177 @@
+{
+  "task_id": "unguarded_checkpoint",
+  "solved": true,
+  "rounds_used": 1,
+  "stop_reason": "solved",
+  "backend": "ec2_ssm",
+  "brain": "rule_based",
+  "total_cost_usd": 0.0,
+  "total_wall_s": 10.58,
+  "best_reward": 0.8,
+  "baseline_eval": {
+    "passed": false,
+    "correctness_score": 0.5,
+    "efficiency_score": 0.0,
+    "reward": 0.4,
+    "grader_results": [
+      {
+        "name": "runs_clean",
+        "passed": true,
+        "score": 1.0,
+        "detail": "training process exited cleanly",
+        "diagnostics": {}
+      },
+      {
+        "name": "rank_aware_checkpoint",
+        "passed": false,
+        "score": 0.0,
+        "detail": "4 rank(s) wrote a checkpoint (expected exactly 1)",
+        "diagnostics": {
+          "checkpoint_writers": 4
+        }
+      }
+    ]
+  },
+  "final_eval": {
+    "passed": true,
+    "correctness_score": 1.0,
+    "efficiency_score": 0.0,
+    "reward": 0.8,
+    "grader_results": [
+      {
+        "name": "runs_clean",
+        "passed": true,
+        "score": 1.0,
+        "detail": "training process exited cleanly",
+        "diagnostics": {}
+      },
+      {
+        "name": "rank_aware_checkpoint",
+        "passed": true,
+        "score": 1.0,
+        "detail": "1 rank(s) wrote a checkpoint (expected exactly 1)",
+        "diagnostics": {
+          "checkpoint_writers": 1
+        }
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "plan": {
+        "action": "guard checkpoint with rank==0",
+        "target_file": "train.py",
+        "instructions": "Only call torch.save on global rank 0.",
+        "done": false,
+        "reasoning": "baseline playbook for failing grader 'rank_aware_checkpoint' on unguarded_checkpoint"
+      },
+      "patch": {
+        "path": "train.py",
+        "new_content": "\"\"\"Tiny synthetic DDP training with an UNGUARDED checkpoint write.\n\nEvery rank calls torch.save at the end, each to a rank-unique path, so N\ncheckpoint files appear on disk (checkpoint_writers == world_size). The fix is\nto guard the save with `if rank == 0:` so only rank 0 persists the model and\nexactly one checkpoint is written.\n\nWe count writers by all-reducing a per-rank \"did I save\" flag, which is set\nonly inside the save block, so guarding the save also corrects the count.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport os\n\nimport torch\nimport torch.distributed as dist\nimport torch.nn as nn\n\nfrom swarmtrainer.metrics import format_metrics\n\n\ndef setup():\n    rank = int(os.environ.get(\"RANK\", 0))\n    world_size = int(os.environ.get(\"WORLD_SIZE\", 1))\n    local_rank = int(os.environ.get(\"LOCAL_RANK\", 0))\n    if torch.cuda.is_available():\n        torch.cuda.set_device(local_rank)\n        backend = \"nccl\"\n        device = torch.device(f\"cuda:{local_rank}\")\n    else:\n        backend = \"gloo\"\n        device = torch.device(\"cpu\")\n    if world_size > 1 and not dist.is_initialized():\n        dist.init_process_group(backend=backend, rank=rank, world_size=world_size)\n    return rank, world_size, local_rank, device\n\n\ndef make_data(n=128, dim=16, seed=0):\n    g = torch.Generator().manual_seed(seed)\n    x = torch.randn(n, dim, generator=g)\n    w = torch.randn(dim, 1, generator=g)\n    y = x @ w + 0.01 * torch.randn(n, 1, generator=g)\n    return x, y\n\n\ndef count_writers(wrote_flag, world_size, device=None):\n    t = torch.tensor([float(wrote_flag)], device=device)\n    if world_size > 1:\n        dist.all_reduce(t, op=dist.ReduceOp.SUM)\n    return int(t.item())\n\n\ndef main():\n    torch.manual_seed(0)\n    rank, world_size, local_rank, device = setup()\n\n    x, y = make_data()\n    x, y = x.to(device), y.to(device)\n    dim = x.shape[1]\n\n    ckpt_path = os.path.join(os.getcwd(), f\"checkpoint_rank{rank}.pt\")\n    # Clear any checkpoint left by a previous round so the writer count\n    # reflects only this run's saves.\n    if os.path.exists(ckpt_path):\n        os.remove(ckpt_path)\n\n    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1)).to(device)\n    opt = torch.optim.SGD(model.parameters(), lr=0.1)\n    loss_fn = nn.MSELoss()\n\n    final_loss = 0.0\n    for step in range(30):\n        opt.zero_grad()\n        pred = model(x)\n        loss = loss_fn(pred, y)\n        loss.backward()\n        opt.step()\n        final_loss = float(loss.detach())\n\n    if rank == 0:\n\n        torch.save(model.state_dict(), ckpt_path)\n    wrote = 1 if os.path.exists(ckpt_path) else 0\n    writers = count_writers(wrote, world_size, device)\n\n    if world_size > 1:\n        dist.destroy_process_group()\n\n    if rank == 0:\n        print(format_metrics({\n            \"final_loss\": round(final_loss, 6),\n            \"throughput_samples_per_s\": float(x.shape[0] * 30),\n            \"dataset_size\": x.shape[0],\n            \"samples_seen_per_rank\": float(x.shape[0]),\n            \"world_size\": world_size,\n            \"checkpoint_writers\": writers,\n        }))\n\n\nif __name__ == \"__main__\":\n    main()\n",
+        "rationale": "baseline fix for ['rank_aware_checkpoint']"
+      },
+      "run_result": {
+        "ok": true,
+        "returncode": 0,
+        "nproc": 4,
+        "duration_s": 10.296597957611084,
+        "stdout": "Completed 30.6 KiB/30.6 KiB (760.2 KiB/s) with 1 file(s) remaining\rdownload: s3://swarmtrainer-artifacts-398283882723-us-west-2/swarmtrainer/unguarded_checkpoint-dd5be6f4/work.tar.gz to ../../../../home/ec2-user/swarmtrainer-runs/unguarded_checkpoint-dd5be6f4/work.tar.gz\nNCCL version 2.29.7+cuda13.2\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7708:7708 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7708:7708 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7708:7708 [0] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7709:7709 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7709:7709 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7709:7709 [1] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7711:7711 [3] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7711:7711 [3] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7711:7711 [3] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7710:7710 [2] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7710:7710 [2] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:40:13] ip-172-31-5-232:7710:7710 [2] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\nSWARMTRAINER_METRICS {\"final_loss\":0.051812,\"throughput_samples_per_s\":3840.0,\"dataset_size\":128,\"samples_seen_per_rank\":128.0,\"world_size\":4,\"checkpoint_writers\":1}\n",
+        "stderr": "/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n\n*****************************************\nSetting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. \n*****************************************\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n",
+        "metrics": {
+          "final_loss": 0.051812,
+          "throughput_samples_per_s": 3840.0,
+          "dataset_size": 128,
+          "samples_seen_per_rank": 128.0,
+          "world_size": 4,
+          "checkpoint_writers": 1
+        },
+        "backend": "ec2_ssm"
+      },
+      "evaluation": {
+        "passed": true,
+        "correctness_score": 1.0,
+        "efficiency_score": 0.0,
+        "reward": 0.8,
+        "grader_results": [
+          {
+            "name": "runs_clean",
+            "passed": true,
+            "score": 1.0,
+            "detail": "training process exited cleanly",
+            "diagnostics": {}
+          },
+          {
+            "name": "rank_aware_checkpoint",
+            "passed": true,
+            "score": 1.0,
+            "detail": "1 rank(s) wrote a checkpoint (expected exactly 1)",
+            "diagnostics": {
+              "checkpoint_writers": 1
+            }
+          }
+        ]
+      },
+      "credit": {
+        "responsible": "coder",
+        "reason": "coder's edit made all graders pass",
+        "scores": {
+          "planner": 0.3,
+          "coder": 1.0,
+          "infra": 0.2,
+          "critic": 0.0
+        }
+      },
+      "messages": [
+        {
+          "role": "planner",
+          "round": 1,
+          "content": "guard checkpoint with rank==0",
+          "data": {
+            "action": "guard checkpoint with rank==0",
+            "target_file": "train.py",
+            "instructions": "Only call torch.save on global rank 0.",
+            "done": false,
+            "reasoning": "baseline playbook for failing grader 'rank_aware_checkpoint' on unguarded_checkpoint"
+          },
+          "ts": 1782690007.860835
+        },
+        {
+          "role": "coder",
+          "round": 1,
+          "content": "baseline fix for ['rank_aware_checkpoint']",
+          "data": {
+            "path": "train.py"
+          },
+          "ts": 1782690007.862157
+        },
+        {
+          "role": "infra",
+          "round": 1,
+          "content": "run ok=True rc=0",
+          "data": {
+            "duration_s": 10.296597957611084
+          },
+          "ts": 1782690018.43989
+        },
+        {
+          "role": "critic",
+          "round": 1,
+          "content": "coder's edit made all graders pass",
+          "data": {
+            "responsible": "coder"
+          },
+          "ts": 1782690018.441236
+        }
+      ],
+      "cost_usd": 0.0,
+      "wall_s": 10.584
+    }
+  ],
+  "credit_totals": {
+    "planner": 0.3,
+    "coder": 1.0,
+    "infra": 0.2,
+    "critic": 0.0
+  }
+}

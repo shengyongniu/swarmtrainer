@@ -85,6 +85,14 @@ class Ec2SsmBackend(RunBackend):
 
     # -- packaging ----------------------------------------------------------
     def _tar_workdir(self, work_dir: str) -> bytes:
+        """Tar the work dir plus the swarmtrainer package source.
+
+        The bundled training scripts do `from swarmtrainer.metrics import ...`,
+        but the remote box has no swarmtrainer install. We ship the package
+        source alongside the work dir (under `_pkg/`) and prepend it to
+        PYTHONPATH on the remote so the import resolves -- mirroring what the
+        local backend does by injecting the repo `src` dir into PYTHONPATH.
+        """
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tar:
             for root, _dirs, files in os.walk(work_dir):
@@ -92,6 +100,17 @@ class Ec2SsmBackend(RunBackend):
                     full = os.path.join(root, f)
                     arc = os.path.relpath(full, work_dir)
                     tar.add(full, arcname=arc)
+            # swarmtrainer/<...> lives one level up from this backends package.
+            pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            for root, _dirs, files in os.walk(pkg_dir):
+                if "__pycache__" in root:
+                    continue
+                for f in files:
+                    if f.endswith(".pyc"):
+                        continue
+                    full = os.path.join(root, f)
+                    rel = os.path.relpath(full, os.path.dirname(pkg_dir))
+                    tar.add(full, arcname=os.path.join("_pkg", rel))
         return buf.getvalue()
 
     def run(self, request: RunRequest) -> RunResult:
@@ -104,16 +123,20 @@ class Ec2SsmBackend(RunBackend):
         s3.put_object(Bucket=self.s3_bucket, Key=key, Body=self._tar_workdir(request.work_dir))
 
         train_args = " ".join(request.train_args)
+        # Randomize the rendezvous port so the reference (nproc=1) and candidate
+        # runs fired back-to-back don't collide on a lingering TIME_WAIT port.
+        master_port = 20000 + (uuid.uuid4().int % 20000)
         script = f"""
-set -o pipefail
+set -e
 mkdir -p {remote_dir}
 aws s3 cp s3://{self.s3_bucket}/{key} {remote_dir}/work.tar.gz --region {self.region}
 tar -xzf {remote_dir}/work.tar.gz -C {remote_dir}
 cd {remote_dir}
+export PYTHONPATH={remote_dir}/_pkg:${{PYTHONPATH:-}}
 export SWARMTRAINER_BACKEND=ec2_ssm
 export NCCL_DEBUG=WARN
 {self.remote_python} -m torch.distributed.run \
-  --nproc_per_node={nproc} --nnodes=1 --master_port=29555 \
+  --nproc_per_node={nproc} --nnodes=1 --master_port={master_port} \
   {request.entrypoint} {train_args}
 """
 

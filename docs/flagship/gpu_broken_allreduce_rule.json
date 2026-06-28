@@ -1,0 +1,183 @@
+{
+  "task_id": "broken_allreduce",
+  "solved": true,
+  "rounds_used": 1,
+  "stop_reason": "solved",
+  "backend": "ec2_ssm",
+  "brain": "rule_based",
+  "total_cost_usd": 0.0,
+  "total_wall_s": 10.57,
+  "best_reward": 0.8,
+  "baseline_eval": {
+    "passed": false,
+    "correctness_score": 0.5,
+    "efficiency_score": 0.0,
+    "reward": 0.4,
+    "grader_results": [
+      {
+        "name": "runs_clean",
+        "passed": true,
+        "score": 1.0,
+        "detail": "training process exited cleanly",
+        "diagnostics": {}
+      },
+      {
+        "name": "loss_matches_reference",
+        "passed": false,
+        "score": 0.0,
+        "detail": "final_loss=2.2890 vs reference=0.0360 (|Δ|=2.2530, tol=0.05)",
+        "diagnostics": {
+          "candidate_loss": 2.289007,
+          "reference_loss": 0.036045,
+          "delta": 2.2529619999999997
+        }
+      }
+    ]
+  },
+  "final_eval": {
+    "passed": true,
+    "correctness_score": 1.0,
+    "efficiency_score": 0.0,
+    "reward": 0.8,
+    "grader_results": [
+      {
+        "name": "runs_clean",
+        "passed": true,
+        "score": 1.0,
+        "detail": "training process exited cleanly",
+        "diagnostics": {}
+      },
+      {
+        "name": "loss_matches_reference",
+        "passed": true,
+        "score": 1.0,
+        "detail": "final_loss=0.0360 vs reference=0.0360 (|Δ|=0.0000, tol=0.05)",
+        "diagnostics": {
+          "candidate_loss": 0.036045,
+          "reference_loss": 0.036045,
+          "delta": 0.0
+        }
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "plan": {
+        "action": "wrap model in DistributedDataParallel",
+        "target_file": "train.py",
+        "instructions": "Wrap the model in torch.nn.parallel.DistributedDataParallel so gradients are all-reduced across ranks.",
+        "done": false,
+        "reasoning": "baseline playbook for failing grader 'loss_matches_reference' on broken_allreduce"
+      },
+      "patch": {
+        "path": "train.py",
+        "new_content": "\"\"\"Tiny synthetic DDP training with BROKEN gradient all-reduce.\n\nThe data is sharded across ranks (each rank trains on a disjoint half), but the\nmodel is never wrapped in DistributedDataParallel, so gradients are never\nall-reduced. Each rank therefore descends on its own shard only and rank 0's\nfinal loss diverges from the single-process reference (which sees all data).\n\nWrapping the model in DDP averages the per-shard gradients every backward pass,\nreproducing the single-process full-batch gradient, so the loss converges back\nto the reference.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport os\n\nimport torch\nimport torch.distributed as dist\nimport torch.nn as nn\n\nfrom swarmtrainer.metrics import format_metrics\nfrom torch.nn.parallel import DistributedDataParallel as DDP\n\n\ndef setup():\n    rank = int(os.environ.get(\"RANK\", 0))\n    world_size = int(os.environ.get(\"WORLD_SIZE\", 1))\n    local_rank = int(os.environ.get(\"LOCAL_RANK\", 0))\n    if torch.cuda.is_available():\n        torch.cuda.set_device(local_rank)\n        backend = \"nccl\"\n        device = torch.device(f\"cuda:{local_rank}\")\n    else:\n        backend = \"gloo\"\n        device = torch.device(\"cpu\")\n    if world_size > 1 and not dist.is_initialized():\n        dist.init_process_group(backend=backend, rank=rank, world_size=world_size)\n    return rank, world_size, local_rank, device\n\n\ndef make_data(n=128, dim=16, seed=0):\n    g = torch.Generator().manual_seed(seed)\n    x = torch.randn(n, dim, generator=g)\n    w = torch.randn(dim, 1, generator=g)\n    y = x @ w + 0.01 * torch.randn(n, 1, generator=g)\n    return x, y\n\n\ndef main():\n    torch.manual_seed(0)\n    rank, world_size, local_rank, device = setup()\n\n    x, y = make_data()\n    dim = x.shape[1]\n    # Disjoint shard per rank (full-batch gradient descent within the shard).\n    shard = x[rank::world_size].to(device)\n    shard_y = y[rank::world_size].to(device)\n\n    model = nn.Sequential(nn.Linear(dim, 32), nn.ReLU(), nn.Linear(32, 1)).to(device)\n\n    _ddp_ids = [local_rank] if torch.cuda.is_available() else None\n\n    model = DDP(model, device_ids=_ddp_ids)\n    opt = torch.optim.SGD(model.parameters(), lr=0.1)\n    loss_fn = nn.MSELoss()\n\n    final_loss = 0.0\n    for step in range(40):\n        opt.zero_grad()\n        pred = model(shard)\n        loss = loss_fn(pred, shard_y)\n        loss.backward()\n        opt.step()\n        final_loss = float(loss.detach())\n\n    # Report the loss over the FULL dataset so it is comparable to the\n    # single-process reference regardless of sharding.\n    with torch.no_grad():\n        full_loss = float(loss_fn(model(x.to(device)), y.to(device)))\n\n    if world_size > 1:\n        dist.destroy_process_group()\n\n    if rank == 0:\n        print(format_metrics({\n            \"final_loss\": round(full_loss, 6),\n            \"throughput_samples_per_s\": float(shard.shape[0] * 40),\n            \"dataset_size\": x.shape[0],\n            \"samples_seen_per_rank\": float(shard.shape[0]),\n            \"world_size\": world_size,\n            \"checkpoint_writers\": 1,\n        }))\n\n\nif __name__ == \"__main__\":\n    main()\n",
+        "rationale": "baseline fix for ['loss_matches_reference']"
+      },
+      "run_result": {
+        "ok": true,
+        "returncode": 0,
+        "nproc": 4,
+        "duration_s": 10.211470127105713,
+        "stdout": "Completed 30.4 KiB/30.4 KiB (649.9 KiB/s) with 1 file(s) remaining\rdownload: s3://swarmtrainer-artifacts-398283882723-us-west-2/swarmtrainer/broken_allreduce-a8dcdd5c/work.tar.gz to ../../../../home/ec2-user/swarmtrainer-runs/broken_allreduce-a8dcdd5c/work.tar.gz\nNCCL version 2.29.7+cuda13.2\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5536:5536 [2] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/O\n[2026-06-28 23:33:06] ip-172-31-5-232:5535:5535 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\nFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5534:5534 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/O\n[2026-06-28 23:33:06] ip-172-31-5-232:5537:5537 [3] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):281 NCCL WARN NET/OFI Unable to find a protocol that worked.  Failing initialization.\nFI Unable to find a protocol that worked.  Failing initialization.\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5535:5535 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5536:5536 [2] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5537:5537 [3] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5534:5534 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):366 NCCL WARN NET/OFI aws-ofi-nccl initialization failed\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5537:5537 [3] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI \n[2026-06-28 23:33:06] ip-172-31-5-232:5535:5535 [1] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI \n[2026-06-28 23:33:06] ip-172-31-5-232:5536:5536 [2] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\nInitializing plugin failed\nInitializing plugin failed\n\n[2026-06-28 23:33:06] ip-172-31-5-232:5534:5534 [0] ncclResult_t nccl_net_ofi_init_v6(ncclDebugLogger_t):114 NCCL WARN NET/OFI Initializing plugin failed\nSWARMTRAINER_METRICS {\"final_loss\":0.036045,\"throughput_samples_per_s\":1280.0,\"dataset_size\":128,\"samples_seen_per_rank\":32.0,\"world_size\":4,\"checkpoint_writers\":1}\n",
+        "stderr": "/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n\n*****************************************\nSetting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. \n*****************************************\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n/opt/pytorch/lib/python3.13/site-packages/torch/cuda/__init__.py:63: FutureWarning: The pynvml package is deprecated. Please install nvidia-ml-py instead. If you did not install pynvml directly, please report this to the maintainers of the package that installed pynvml for you.\n  import pynvml  # type: ignore[import]\n",
+        "metrics": {
+          "final_loss": 0.036045,
+          "throughput_samples_per_s": 1280.0,
+          "dataset_size": 128,
+          "samples_seen_per_rank": 32.0,
+          "world_size": 4,
+          "checkpoint_writers": 1
+        },
+        "backend": "ec2_ssm"
+      },
+      "evaluation": {
+        "passed": true,
+        "correctness_score": 1.0,
+        "efficiency_score": 0.0,
+        "reward": 0.8,
+        "grader_results": [
+          {
+            "name": "runs_clean",
+            "passed": true,
+            "score": 1.0,
+            "detail": "training process exited cleanly",
+            "diagnostics": {}
+          },
+          {
+            "name": "loss_matches_reference",
+            "passed": true,
+            "score": 1.0,
+            "detail": "final_loss=0.0360 vs reference=0.0360 (|Δ|=0.0000, tol=0.05)",
+            "diagnostics": {
+              "candidate_loss": 0.036045,
+              "reference_loss": 0.036045,
+              "delta": 0.0
+            }
+          }
+        ]
+      },
+      "credit": {
+        "responsible": "coder",
+        "reason": "coder's edit made all graders pass",
+        "scores": {
+          "planner": 0.3,
+          "coder": 1.0,
+          "infra": 0.2,
+          "critic": 0.0
+        }
+      },
+      "messages": [
+        {
+          "role": "planner",
+          "round": 1,
+          "content": "wrap model in DistributedDataParallel",
+          "data": {
+            "action": "wrap model in DistributedDataParallel",
+            "target_file": "train.py",
+            "instructions": "Wrap the model in torch.nn.parallel.DistributedDataParallel so gradients are all-reduced across ranks.",
+            "done": false,
+            "reasoning": "baseline playbook for failing grader 'loss_matches_reference' on broken_allreduce"
+          },
+          "ts": 1782689579.066953
+        },
+        {
+          "role": "coder",
+          "round": 1,
+          "content": "baseline fix for ['loss_matches_reference']",
+          "data": {
+            "path": "train.py"
+          },
+          "ts": 1782689579.06799
+        },
+        {
+          "role": "infra",
+          "round": 1,
+          "content": "run ok=True rc=0",
+          "data": {
+            "duration_s": 10.211470127105713
+          },
+          "ts": 1782689589.6321821
+        },
+        {
+          "role": "critic",
+          "round": 1,
+          "content": "coder's edit made all graders pass",
+          "data": {
+            "responsible": "coder"
+          },
+          "ts": 1782689589.6339169
+        }
+      ],
+      "cost_usd": 0.0,
+      "wall_s": 10.569
+    }
+  ],
+  "credit_totals": {
+    "planner": 0.3,
+    "coder": 1.0,
+    "infra": 0.2,
+    "critic": 0.0
+  }
+}

@@ -1,5 +1,14 @@
 # GPU Flagship — Provisioning Blocked by IAM/S3/SSM Permissions
 
+> **RESOLVED (2026-06-28).** AWS was unblocked — the `cursor` IAM user now has
+> `AdministratorAccess`. The flagship GPU phase ran end to end: a `g5.12xlarge`
+> (4× A10G) was provisioned via the steps below, all five tasks were solved on
+> real NCCL, and `slow_ddp` was made correct and ~3.6× faster with both the
+> rule-based brain and Bedrock Claude **Opus 4.8** (`us.anthropic.claude-opus-4-8`).
+> See **[`README.md`](./README.md)** and **[`LEADERBOARD_GPU.md`](./LEADERBOARD_GPU.md)**
+> for results. The instance (`i-03edc903e4f30b6f8`) is **STOPPED**, not terminated.
+> This document is kept as the historical record of the original blocker.
+
 Status: **BLOCKED before launch.** The flagship GPU phase could not run because the
 configured IAM user (`arn:aws:iam::398283882723:user/cursor`, us-west-2) lacks the
 permissions the `ec2_ssm` backend depends on. Per the project's cost-discipline rule,
