@@ -58,8 +58,8 @@ dev = [
 swarmtrainer = "swarmtrainer.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/your-org/swarmtrainer"
-Repository = "https://github.com/your-org/swarmtrainer"
+Homepage = "https://github.com/shengyongniu/swarmtrainer"
+Repository = "https://github.com/shengyongniu/swarmtrainer"
 
 [tool.setuptools.packages.find]
 where = ["src"]
