@@ -18,8 +18,8 @@ tries again. It keeps recursing until the run is correct and fast, or a
 Distributed training is exactly the domain where "looks right" isn't good
 enough: a missing `DistributedSampler` silently trains on duplicated data, a
 model that's never wrapped in DDP silently skips gradient all-reduce, and
-`find_unused_parameters=True` silently halves your throughput. You only catch
-these by *running the code and measuring* — which is what the swarm does.
+`find_unused_parameters=True` silently halves throughput. These bugs only
+surface by *running the code and measuring* — which is what the swarm does.
 
 ![SwarmTrainer demo](docs/demo.gif)
 
@@ -84,11 +84,11 @@ swarmtrainer doctor                  # check torch, langgraph, backend, brain
 swarmtrainer run broken_allreduce --brain rule_based --backend local_cpu --nproc 2
 ```
 
-You'll watch the live loop: the Planner spots the failing
+The run prints the live loop: the Planner spots the failing
 `loss_matches_reference` grader, the Coder wraps the model in DDP, Infra reruns
 2 gloo processes via `torchrun`, the loss converges to the single-process
-reference, and the run is marked **SOLVED** in one round. Save it and build a
-leaderboard:
+reference, and the run is marked **SOLVED** in one round. Save a trajectory and
+build a leaderboard:
 
 ```bash
 swarmtrainer run broken_allreduce --backend local_cpu --nproc 2 --out runs/broken_allreduce.json
@@ -107,8 +107,7 @@ code to know if it worked.
 | `broken_allreduce` | model never wrapped in DDP → gradients not all-reduced | `loss_matches_reference` | wrap model in `DistributedDataParallel` |
 | `missing_sampler` | every rank iterates the full dataset (no sharding) | `shards_data` | add a `DistributedSampler`, wire it into the `DataLoader` |
 | `unguarded_checkpoint` | every rank races to write the checkpoint | `rank_aware_checkpoint` | guard `torch.save` behind `rank == 0` |
-| `slow_ddp` | correct, but `find_unused_parameters=True` tanks throughput | `scaling_efficiency` | remove `find_unused_parameters=True` |
-| `single_process_loop` | a single-process script launched under `world_size > 1` | `shards_data` + `loss_matches_reference` | add a `DistributedSampler` **and** wrap in DDP |
+| `slow_ddp` | correct, but `find_unused_parameters=True` tanks throughput | `scaling_efficiency` | remove `find_unused_parameters=True` || `single_process_loop` | a single-process script launched under `world_size > 1` | `shards_data` + `loss_matches_reference` | add a `DistributedSampler` **and** wrap in DDP |
 
 `runs_clean` (the process exits 0) gates every task. See
 [`swarmtrainer list-tasks`](src/swarmtrainer/tasks/) for the manifests.
@@ -187,7 +186,7 @@ For a longer walkthrough see [`docs/architecture.md`](docs/architecture.md).
    `entrypoint`, `editable_files`, `nproc`, and the list of `graders`) and the
    buggy training script(s) it references.
 2. Have the script print a `SWARMTRAINER_METRICS {json}` line with whatever
-   fields your graders need (`final_loss`, `throughput`, `samples_seen_per_rank`,
+   fields its graders need (`final_loss`, `throughput`, `samples_seen_per_rank`,
    `checkpoint_writers`, `world_size`, …).
 3. `swarmtrainer list-tasks` will pick it up automatically.
 
